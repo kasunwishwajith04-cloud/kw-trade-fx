@@ -1,1 +1,230 @@
 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KW TRADE FX</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080d16;color:#e5e7eb;font-family:Arial,sans-serif}
+header{height:65px;background:#101827;border-bottom:1px solid #263246;display:flex;align-items:center;justify-content:space-between;padding:0 20px}
+.logo{font-size:21px;font-weight:800;color:#d8ad55;letter-spacing:1px}
+.status{font-size:12px;color:#20c997}
+main{padding:15px;max-width:1500px;margin:auto}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+select,button{background:#172235;color:#fff;border:1px solid #34445c;padding:10px;border-radius:6px}
+button{cursor:pointer}
+button.active{background:#c49a43;color:#111}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px}
+.panel{background:#101827;border:1px solid #263246;border-radius:9px;overflow:hidden}
+.panel-title{padding:13px;border-bottom:1px solid #263246;font-weight:bold;display:flex;justify-content:space-between}
+#chart{height:470px;width:100%}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.stat{background:#101827;border:1px solid #263246;border-radius:8px;padding:12px}
+.stat small{color:#94a3b8}
+.stat strong{display:block;margin-top:8px;font-size:19px}
+.green{color:#20c997}.red{color:#ff647c}.gold{color:#d8ad55}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:right;padding:9px 7px;border-bottom:1px solid #263246}
+th{color:#94a3b8}
+th:first-child,td:first-child{text-align:left}
+.bid{color:#ff647c}.ask{color:#20c997}
+#footprint{max-height:440px;overflow:auto}
+#message{font-size:12px;color:#94a3b8;padding:10px}
+footer{padding:20px;text-align:center;color:#64748b;font-size:11px}
+@media(max-width:850px){.layout{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}#chart{height:360px}}
+</style>
+</head>
+<body>
+<header>
+ <div class="logo">KW TRADE FX</div>
+ <div class="status" id="connection">● Connecting...</div>
+</header>
+<main>
+ <div class="toolbar">
+  <select id="symbol">
+   <option value="btcusdt">BTC / USDT</option>
+   <option value="ethusdt">ETH / USDT</option>
+   <option value="solusdt">SOL / USDT</option>
+  </select>
+  <select id="timeframe">
+   <option value="1m">1 Minute</option>
+   <option value="5m">5 Minutes</option>
+   <option value="15m">15 Minutes</option>
+   <option value="1h">1 Hour</option>
+   <option value="4h">4 Hours</option>
+   <option value="1d">1 Day</option>
+  </select>
+  <button id="reload">Reconnect</button>
+  <span class="gold">LIVE MARKET DATA</span>
+ </div>
+
+ <div class="stats">
+  <div class="stat"><small>LAST PRICE</small><strong id="price">--</strong></div>
+  <div class="stat"><small>BUY VOLUME (ASK)</small><strong class="green" id="buy">0</strong></div>
+  <div class="stat"><small>SELL VOLUME (BID)</small><strong class="red" id="sell">0</strong></div>
+  <div class="stat"><small>DELTA</small><strong id="delta">0</strong></div>
+ </div>
+
+ <div class="layout">
+  <section class="panel">
+   <div class="panel-title">
+    <span id="chartTitle">BTC / USDT</span>
+    <span class="gold">Candlestick Chart</span>
+   </div>
+   <div id="chart"></div>
+   <div id="message">Waiting for market data...</div>
+  </section>
+
+  <section class="panel">
+   <div class="panel-title">
+    <span>LIVE FOOTPRINT</span>
+    <span class="gold">Bid × Ask</span>
+   </div>
+   <div id="footprint">
+    <table>
+     <thead><tr><th>Price</th><th class="bid">Bid</th><th class="ask">Ask</th><th>Delta</th></tr></thead>
+     <tbody id="footRows"></tbody>
+    </table>
+   </div>
+   <div id="tradeInfo" style="padding:12px;color:#94a3b8;font-size:12px">Waiting for trades...</div>
+  </section>
+ </div>
+</main>
+<footer>
+KW TRADE FX · Market data provided by Binance public market streams.
+Crypto data only in this first version. Not investment advice.
+</footer>
+
+<script>
+const $=id=>document.getElementById(id);
+let chart,candleSeries,wsK,wsT,foot={},buyVol=0,sellVol=0,lastPrice=0;
+let currentSymbol='btcusdt',currentTF='1m',currentMinute=0;
+
+function initChart(){
+ const el=$('chart');
+ if(chart) chart.remove();
+ chart=LightweightCharts.createChart(el,{
+  width:el.clientWidth,height:el.clientHeight,
+  layout:{background:{color:'#101827'},textColor:'#cbd5e1'},
+  grid:{vertLines:{color:'#1d2a3d'},horzLines:{color:'#1d2a3d'}},
+  rightPriceScale:{borderColor:'#34445c'},
+  timeScale:{borderColor:'#34445c',timeVisible:true,secondsVisible:false},
+  crosshair:{mode:0}
+ });
+ candleSeries=chart.addCandlestickSeries({
+  upColor:'#20c997',downColor:'#ff647c',
+  borderUpColor:'#20c997',borderDownColor:'#ff647c',
+  wickUpColor:'#20c997',wickDownColor:'#ff647c'
+ });
+ new ResizeObserver(()=>chart.applyOptions({width:el.clientWidth})).observe(el);
+}
+
+function resetFootprint(){
+ foot={};buyVol=0;sellVol=0;
+ $('footRows').innerHTML='';
+ $('buy').textContent='0';$('sell').textContent='0';
+ $('delta').textContent='0';
+}
+
+function stopStreams(){
+ if(wsK){wsK.close();wsK=null}
+ if(wsT){wsT.close();wsT=null}
+}
+
+function connect(){
+ stopStreams();resetFootprint();
+ currentSymbol=$('symbol').value;
+ currentTF=$('timeframe').value;
+ $('chartTitle').textContent=currentSymbol.toUpperCase()+' · '+currentTF;
+ $('connection').textContent='● Connecting...';
+ $('connection').style.color='#d8ad55';
+ $('message').textContent='Loading historical candles...';
+ initChart();
+
+ const base='https://api.binance.com/api/v3/klines?symbol='+
+ currentSymbol.toUpperCase()+'&interval='+currentTF+'&limit=300';
+
+ fetch(base).then(r=>{
+  if(!r.ok)throw Error('Market data unavailable');
+  return r.json();
+ }).then(rows=>{
+  candleSeries.setData(rows.map(x=>({
+   time:x[0]/1000,open:+x[1],high:+x[2],
+   low:+x[3],close:+x[4]
+  })));
+  chart.timeScale().fitContent();
+  $('message').textContent='Historical candles loaded. Live updates enabled.';
+ }).catch(()=>{
+  $('message').textContent='Could not load candles. Check your connection and reconnect.';
+ });
+
+ const stream='wss://stream.binance.com:9443/ws/';
+ wsK=new WebSocket(stream+currentSymbol+'@kline_'+currentTF);
+ wsK.onopen=()=>setConnected();
+ wsK.onmessage=e=>{
+  const k=JSON.parse(e.data).k;
+  candleSeries.update({
+   time:k.t/1000,open:+k.o,high:+k.h,low:+k.l,close:+k.c
+  });
+  lastPrice=+k.c;
+  $('price').textContent=lastPrice.toLocaleString('en-US',{maximumFractionDigits:6});
+ };
+
+ wsT=new WebSocket(stream+currentSymbol+'@aggTrade');
+ wsT.onopen=()=>setConnected();
+ wsT.onmessage=e=>{
+  const t=JSON.parse(e.data);
+  const p=+t.p,q=+t.q;
+  lastPrice=p;
+  $('price').textContent=p.toLocaleString('en-US',{maximumFractionDigits:6});
+  // Binance buyer-maker=true means the sell side was the aggressor.
+  const isSell=Boolean(t.m);
+  if(isSell)sellVol+=q;else buyVol+=q;
+  const key=p.toString();
+  if(!foot[key])foot[key]={bid:0,ask:0};
+  if(isSell)foot[key].bid+=q;else foot[key].ask+=q;
+  updateStats();
+  renderFootprint();
+ };
+ wsK.onerror=wsT.onerror=()=>{
+  $('connection').textContent='● Connection issue';
+  $('connection').style.color='#ff647c';
+ };
+ wsK.onclose=wsT.onclose=()=>{
+  if(wsK||wsT)$('connection').textContent='● Disconnected';
+ };
+}
+
+function setConnected(){
+ $('connection').textContent='● LIVE';
+ $('connection').style.color='#20c997';
+}
+function updateStats(){
+ $('buy').textContent=buyVol.toFixed(4);
+ $('sell').textContent=sellVol.toFixed(4);
+ const d=buyVol-sellVol;
+ $('delta').textContent=d.toFixed(4);
+ $('delta').className=d>=0?'green':'red';
+ $('tradeInfo').textContent='Live aggregated trades · Current session totals';
+}
+function renderFootprint(){
+ const rows=Object.entries(foot).sort((a,b)=>+b[0]- +a[0]).slice(0,60);
+ $('footRows').innerHTML=rows.map(([p,v])=>{
+  const d=v.ask-v.bid;
+  return `<tr><td>${Number(p).toLocaleString('en-US',{maximumFractionDigits:6})}</td>
+  <td class="bid">${v.bid.toFixed(4)}</td>
+  <td class="ask">${v.ask.toFixed(4)}</td>
+  <td class="${d>=0?'ask':'bid'}">${d.toFixed(4)}</td></tr>`;
+ }).join('');
+}
+$('symbol').addEventListener('change',connect);
+$('timeframe').addEventListener('change',connect);
+$('reload').addEventListener('click',connect);
+connect();
+</script>
+</body>
+</html>
+
